@@ -1,0 +1,70 @@
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+RETURN value LIMIT 1;
+
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+UNWIND value.users AS user_id
+CREATE (:User {id: user_id});
+
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+UNWIND keys(value.roles) AS role_id
+WITH toInteger(role_id) AS role_id, value.roles[role_id] AS role_data
+CREATE (r:Role {id: role_id})
+WITH r, role_data.permissions AS permissions, role_data.parent_role_id AS parent_role_id
+UNWIND permissions AS permission
+MERGE (p:Permission {id: permission})
+MERGE (r)-[:HAS_PERMISSION]->(p)
+WITH r, parent_role_id
+WHERE parent_role_id IS NOT NULL
+MATCH (parent:Role {id: toInteger(parent_role_id)})
+CREATE (r)-[:INHERITS_FROM]->(parent);
+
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+UNWIND keys(value.user_role_assignments) AS user_id
+WITH user_id, value.user_role_assignments[user_id] AS roles
+MATCH (u:User {id: user_id})
+UNWIND roles AS role_id
+MATCH (r:Role {id: toInteger(role_id)})
+CREATE (u)-[:HAS_ROLE]->(r);
+
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+UNWIND value.constraints.mutually_exclusive_roles AS role_id
+MATCH (r:Role {id: toInteger(role_id)})
+SET r.mutually_exclusive = true;
+
+CALL apoc.load.json("file:///rbac_complex_hierarchy.json") YIELD value
+UNWIND keys(value.constraints.role_prerequisites) AS role_id
+WITH toInteger(role_id) AS role_id, value.constraints.role_prerequisites[role_id] AS prerequisite_role_id
+MATCH (r:Role {id: role_id})
+MATCH (p:Role {id: toInteger(prerequisite_role_id)})
+CREATE (r)-[:REQUIRES]->(p);
+
+-------------------------------------------------------------------------------------------------
+
+//1
+MATCH (u:User)-[:HAS_ROLE]->(r:Role)-[:HAS_PERMISSION*]->(p:Permission {id: 1})
+RETURN u.id AS user_id;
+
+//2
+MATCH (r:Role {id: 1})
+CALL apoc.path.subgraphNodes(r, {
+    relationshipFilter: 'INHERITS_FROM',
+    labelFilter: '+Role'
+})
+YIELD node
+RETURN node.id AS role_id;
+
+//3
+MATCH (r:Role {id: 3})-[:INHERITS_FROM*]->(ancestor:Role)
+RETURN ancestor.id AS ancestor_role_id;
+
+//4
+MATCH (role:Role)-[:REQUIRES]->(prerequisiteRole:Role)
+MATCH (user:User)-[:HAS_ROLE]->(role)
+WHERE NOT (user)-[:HAS_ROLE]->(prerequisiteRole)
+RETURN DISTINCT user.id AS user_id, role.id AS role_without_prerequisite_id, prerequisiteRole.id AS missing_prerequisite_role_id;
+
+//5
+MATCH (p:Permission {id: 4533})<-[:HAS_PERMISSION]-(r:Role)<-[:HAS_ROLE*]-(u:User)
+RETURN u.id AS user_id;
+
+//6
